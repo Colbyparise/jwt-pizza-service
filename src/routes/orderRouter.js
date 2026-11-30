@@ -7,8 +7,20 @@ const metrics = require('../metrics.js');
 const logger = require('../logger.js');
 
 const orderRouter = express.Router();
+// Chaos injection is opt-in outside production and requires an explicit opt-in
+// in production. The state is process-local and resets when the service restarts.
+const chaosAllowed = process.env.NODE_ENV !== 'production' || process.env.ALLOW_PRODUCTION_CHAOS === 'true';
+let enableChaos = false;
 
 orderRouter.docs = [
+  {
+    method: 'PUT',
+    path: '/api/order/chaos/:state',
+    requiresAuth: true,
+    description: 'Enable or disable 50% random order failures (admin only; requires chaos testing to be enabled)',
+    example: `curl -X PUT localhost:3000/api/order/chaos/true -H 'Authorization: Bearer tttttt'`,
+    response: { chaos: true },
+  },
   {
     method: 'GET',
     path: '/api/order/menu',
@@ -41,6 +53,26 @@ orderRouter.docs = [
     response: { order: { franchiseId: 1, storeId: 1, items: [{ menuId: 1, description: 'Veggie', price: 0.05 }], id: 1 }, jwt: '1111111111' },
   },
 ];
+
+// setChaos
+orderRouter.put(
+  '/chaos/:state',
+  authRouter.authenticateToken,
+  asyncHandler(async (req, res) => {
+    if (!req.user.isRole(Role.Admin)) {
+      throw new StatusCodeError('unable to change chaos state', 403);
+    }
+    if (!chaosAllowed) {
+      throw new StatusCodeError('chaos testing is disabled in this environment', 403);
+    }
+    if (req.params.state !== 'true' && req.params.state !== 'false') {
+      throw new StatusCodeError('state must be true or false', 400);
+    }
+
+    enableChaos = req.params.state === 'true';
+    res.json({ chaos: enableChaos });
+  })
+);
 
 // getMenu
 orderRouter.get(
@@ -79,6 +111,12 @@ orderRouter.post(
   '/',
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
+    if (enableChaos && Math.random() < 0.5) {
+      const pizzaCount = Array.isArray(req.body.items) ? req.body.items.length : 0;
+      metrics.pizzaPurchase(false, 0, 0, pizzaCount);
+      throw new StatusCodeError('Chaos monkey: injected order failure', 500);
+    }
+
     const orderReq = req.body;
     const order = await DB.addDinerOrder(req.user, orderReq);
     const items = Array.isArray(order.items) ? order.items : orderReq.items || [];
