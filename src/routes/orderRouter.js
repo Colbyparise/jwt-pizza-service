@@ -7,7 +7,6 @@ const metrics = require('../metrics.js');
 const logger = require('../logger.js');
 
 const orderRouter = express.Router();
-const FACTORY_REQUEST_TIMEOUT_MS = 9000;
 // Chaos injection is opt-in outside production and requires an explicit opt-in
 // in production. The state is process-local and resets when the service restarts.
 const chaosAllowed = process.env.NODE_ENV !== 'production' || process.env.ALLOW_PRODUCTION_CHAOS === 'true';
@@ -133,7 +132,6 @@ orderRouter.post(
         method: 'POST',
         headers: { 'Content-Type': 'application/json', authorization: `Bearer ${config.factory.apiKey}` },
         body: JSON.stringify(factoryBody),
-        signal: AbortSignal.timeout(FACTORY_REQUEST_TIMEOUT_MS),
       });
       j = await r.json();
       logger.factoryRequest(factoryBody, j, r.status || (r.ok ? 200 : 500));
