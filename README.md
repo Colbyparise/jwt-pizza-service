@@ -31,6 +31,14 @@ module.exports =  {
 };
 ```
 
+## Administrator setup and demo account passwords
+
+New databases start without a default administrator. Set `JWT_PIZZA_ADMIN_PASSWORD` in your environment and run `node src/init.js "Pizza Admin" a@jwt.com` against the intended database.
+
+To rotate existing demo accounts, set `JWT_PIZZA_ROTATION_PASSWORD` in the environment on the host with access to the intended database and run `npm run accounts:rotate -- a@jwt.com d@jwt.com f@jwt.com`. The command updates matching accounts and revokes their active sessions. Run it once per account with a separate password if the accounts should have different credentials. Clear the environment variable when finished.
+
+The demo setup script reads `JWT_PIZZA_ADMIN_PASSWORD`, `JWT_PIZZA_DINER_PASSWORD`, and `JWT_PIZZA_FRANCHISEE_PASSWORD`. The traffic generator reads the diner and franchisee variables.
+
 ## Endpoints
 
 You can get the documentation for all endpoints by making the following request.

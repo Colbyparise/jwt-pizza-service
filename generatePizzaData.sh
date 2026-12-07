@@ -4,14 +4,24 @@ if [ -z "$1" ]; then
   echo "Example: $0 http://localhost:3000"
   exit 1
 fi
-host=$1
+host=${1%/}
 
-response=$(curl -s -X PUT $host/api/auth -d '{"email":"a@jwt.com", "password":"admin"}' -H 'Content-Type: application/json')
-token=$(echo $response | jq -r '.token')
+: "${JWT_PIZZA_ADMIN_PASSWORD:?Set JWT_PIZZA_ADMIN_PASSWORD}"
+: "${JWT_PIZZA_DINER_PASSWORD:?Set JWT_PIZZA_DINER_PASSWORD}"
+: "${JWT_PIZZA_FRANCHISEE_PASSWORD:?Set JWT_PIZZA_FRANCHISEE_PASSWORD}"
+
+admin_body=$(jq -n --arg password "$JWT_PIZZA_ADMIN_PASSWORD" '{email: "a@jwt.com", password: $password}') || exit 1
+response=$(curl -fsS -X PUT "$host/api/auth" -d "$admin_body" -H 'Content-Type: application/json') || exit 1
+token=$(printf '%s' "$response" | jq -er '.token') || exit 1
 
 # Add users
-curl -X POST $host/api/auth -d '{"name":"pizza diner", "email":"d@jwt.com", "password":"diner"}' -H 'Content-Type: application/json'
-curl -X POST $host/api/auth -d '{"name":"pizza franchisee", "email":"f@jwt.com", "password":"franchisee"}' -H 'Content-Type: application/json'
+register_user() {
+  body=$(jq -n --arg name "$1" --arg email "$2" --arg password "$3" '{name: $name, email: $email, password: $password}') || return 1
+  curl -fsS -o /dev/null -X POST "$host/api/auth" -d "$body" -H 'Content-Type: application/json'
+}
+
+register_user 'pizza diner' d@jwt.com "$JWT_PIZZA_DINER_PASSWORD" || exit 1
+register_user 'pizza franchisee' f@jwt.com "$JWT_PIZZA_FRANCHISEE_PASSWORD" || exit 1
 
 # Add menu
 curl -X PUT $host/api/order/menu -H 'Content-Type: application/json' -d '{ "title":"Veggie", "description": "A garden of delight", "image":"pizza1.png", "price": 0.0038 }'  -H "Authorization: Bearer $token"

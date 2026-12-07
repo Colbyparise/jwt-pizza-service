@@ -8,6 +8,9 @@ if [ -z "$1" ]; then
 fi
 host=${1%/}
 
+: "${JWT_PIZZA_DINER_PASSWORD:?Set JWT_PIZZA_DINER_PASSWORD}"
+: "${JWT_PIZZA_FRANCHISEE_PASSWORD:?Set JWT_PIZZA_FRANCHISEE_PASSWORD}"
+
 for command in curl jq; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "Missing required command: $command" >&2
@@ -45,8 +48,9 @@ execute_curl() {
 
 # Function to login and get a token
 login() {
-  local response token message
-  response=$(curl -sS --connect-timeout 5 --max-time 20 -X PUT "$host/api/auth" -d "{\"email\":\"$1\", \"password\":\"$2\"}" -H 'Content-Type: application/json') || return 1
+  local body response token message
+  body=$(jq -n --arg email "$1" --arg password "$2" '{email: $email, password: $password}') || return 1
+  response=$(curl -sS --connect-timeout 5 --max-time 20 -X PUT "$host/api/auth" -d "$body" -H 'Content-Type: application/json') || return 1
   if ! token=$(jq -er '.token | select(type == "string" and length > 0)' <<< "$response" 2>/dev/null); then
     message=$(jq -r '.message // "No authentication token returned"' <<< "$response" 2>/dev/null) || message="Invalid backend response"
     echo "Login failed for $1: $message" >&2
@@ -73,7 +77,7 @@ pid2=$!
 
 # Simulate a franchisee logging in every two minutes
 while true; do
-  if ! token=$(login "f@jwt.com" "franchisee"); then
+  if ! token=$(login "f@jwt.com" "$JWT_PIZZA_FRANCHISEE_PASSWORD"); then
     echo "Login franchisee... false"
     sleep 10
     continue
@@ -88,7 +92,7 @@ pid3=$!
 
 # Simulate a diner ordering a pizza every 50 seconds
 while true; do
-  if ! token=$(login "d@jwt.com" "diner"); then
+  if ! token=$(login "d@jwt.com" "$JWT_PIZZA_DINER_PASSWORD"); then
     echo "Login diner... false"
     sleep 10
     continue
@@ -105,7 +109,7 @@ pid4=$!
 
 # Simulate a failed pizza order every 5 minutes
 while true; do
-  if ! token=$(login "d@jwt.com" "diner"); then
+  if ! token=$(login "d@jwt.com" "$JWT_PIZZA_DINER_PASSWORD"); then
     echo "Login hungry diner... false"
     sleep 10
     continue
