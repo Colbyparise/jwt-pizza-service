@@ -59,21 +59,22 @@ class DB {
   async getUser(email, password) {
     const connection = await this.getConnection();
     try {
-      const userResult = await this.query(connection, `SELECT * FROM user WHERE email=?`, [email]);
+      const userResult = await this.query(connection, `SELECT * FROM user WHERE email=? ORDER BY id LIMIT 1`, [email]);
       const user = userResult[0];
-      if (!user || (password && !(await bcrypt.compare(password, user.password)))) {
+      if (!user || typeof password !== 'string' || !password.trim() || !(await bcrypt.compare(password, user.password))) {
         throw new StatusCodeError('unknown user', 404);
       }
 
-      const roleResult = await this.query(connection, `SELECT * FROM userRole WHERE userId=?`, [user.id]);
-      const roles = roleResult.map((r) => {
-        return { objectId: r.objectId || undefined, role: r.role };
-      });
-
-      return { ...user, roles: roles, password: undefined };
+      return await this.getPublicUser(connection, user);
     } finally {
       connection.end();
     }
+  }
+
+  async getPublicUser(connection, { id, name, email }) {
+    const rows = await this.query(connection, `SELECT role, objectId FROM userRole WHERE userId=?`, [id]);
+    const roles = rows.map(({ role, objectId }) => ({ role, objectId: objectId || undefined }));
+    return { id, name, email, roles };
   }
 
   //here is where i added the necessary backend logic for the new user listing feature
@@ -121,24 +122,61 @@ class DB {
   }
 
   async updateUser(userId, name, email, password) {
+    const changes = [];
+    const values = [];
+    if (password) {
+      changes.push('password=?');
+      values.push(await bcrypt.hash(password, 10));
+    }
+    if (email) {
+      changes.push('email=?');
+      values.push(email);
+    }
+    if (name) {
+      changes.push('name=?');
+      values.push(name);
+    }
+
     const connection = await this.getConnection();
     try {
-      const params = [];
-      if (password) {
-        const hashedPassword = await bcrypt.hash(password, 10);
-        params.push(`password='${hashedPassword}'`);
+      await connection.beginTransaction();
+      try {
+        if (changes.length) {
+          await this.query(connection, `UPDATE user SET ${changes.join(', ')} WHERE id=?`, [...values, userId]);
+        }
+        const [user] = await this.query(connection, `SELECT id, name, email FROM user WHERE id=?`, [userId]);
+        if (!user) throw new StatusCodeError('unknown user', 404);
+        if (password) await this.query(connection, `DELETE FROM auth WHERE userId=?`, [userId]);
+        const updatedUser = await this.getPublicUser(connection, user);
+        await connection.commit();
+        return updatedUser;
+      } catch (error) {
+        await connection.rollback();
+        throw error;
       }
-      if (email) {
-        params.push(`email='${email}'`);
+    } finally {
+      connection.end();
+    }
+  }
+
+  async rotateAccountPasswords(emails, password) {
+    const connection = await this.getConnection();
+    try {
+      await connection.beginTransaction();
+      try {
+        const placeholders = emails.map(() => '?').join(', ');
+        const accounts = await this.query(connection, `SELECT id, email FROM user WHERE email IN (${placeholders}) FOR UPDATE`, emails);
+        for (const { id } of accounts) {
+          const hashedPassword = await bcrypt.hash(password, 10);
+          await this.query(connection, `UPDATE user SET password=? WHERE id=?`, [hashedPassword, id]);
+          await this.query(connection, `DELETE FROM auth WHERE userId=?`, [id]);
+        }
+        await connection.commit();
+        return accounts;
+      } catch (error) {
+        await connection.rollback();
+        throw error;
       }
-      if (name) {
-        params.push(`name='${name}'`);
-      }
-      if (params.length > 0) {
-        const query = `UPDATE user SET ${params.join(', ')} WHERE id=${userId}`;
-        await this.query(connection, query);
-      }
-      return this.getUser(email, password);
     } finally {
       connection.end();
     }
@@ -154,12 +192,16 @@ class DB {
     }
   }
 
-  async isLoggedIn(token) {
-    token = this.getTokenSignature(token);
+  async getSessionUser(userId, token) {
+    if (!Number.isSafeInteger(userId) || userId <= 0) return null;
     const connection = await this.getConnection();
     try {
-      const authResult = await this.query(connection, `SELECT userId FROM auth WHERE token=?`, [token]);
-      return authResult.length > 0;
+      const [user] = await this.query(
+        connection,
+        `SELECT u.id, u.name, u.email FROM auth a JOIN user u ON u.id=a.userId WHERE a.token=? AND u.id=?`,
+        [this.getTokenSignature(token), userId],
+      );
+      return user ? await this.getPublicUser(connection, user) : null;
     } finally {
       connection.end();
     }
@@ -191,15 +233,42 @@ class DB {
   }
 
   async addDinerOrder(user, order) {
+    const { items, franchiseId, storeId } = order;
+    const isId = (id) => (typeof id === 'number' || (typeof id === 'string' && /^\d+$/.test(id))) && Number.isSafeInteger(Number(id)) && Number(id) > 0;
+    if (!Array.isArray(items) || !items.length || !items.every((item) => item && isId(item.menuId))) {
+      throw new StatusCodeError('order must contain valid menu items', 400);
+    }
+    if (!isId(franchiseId) || !isId(storeId)) {
+      throw new StatusCodeError('order must specify a valid franchise and store', 400);
+    }
+
     const connection = await this.getConnection();
     try {
-      const orderResult = await this.query(connection, `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())`, [user.id, order.franchiseId, order.storeId]);
-      const orderId = orderResult.insertId;
-      for (const item of order.items) {
-        const menuId = await this.getID(connection, 'id', item.menuId, 'menu');
-        await this.query(connection, `INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)`, [orderId, menuId, item.description, item.price]);
+      await connection.beginTransaction();
+      try {
+        const [store] = await this.query(connection, `SELECT id FROM store WHERE id=? AND franchiseId=?`, [storeId, franchiseId]);
+        if (!store) throw new StatusCodeError('store does not belong to the franchise', 400);
+
+        const menuIds = [...new Set(items.map(({ menuId }) => Number(menuId)))];
+        const placeholders = menuIds.map(() => '?').join(', ');
+        const rows = await this.query(connection, `SELECT id, title, price FROM menu WHERE id IN (${placeholders})`, menuIds);
+        const menuById = new Map(rows.map((item) => [item.id, item]));
+        const pricedItems = items.map(({ menuId }) => {
+          const item = menuById.get(Number(menuId));
+          if (!item) throw new StatusCodeError('unknown menu item', 400);
+          return { menuId: item.id, description: item.title, price: item.price };
+        });
+
+        const { insertId } = await this.query(connection, `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())`, [user.id, franchiseId, storeId]);
+        for (const item of pricedItems) {
+          await this.query(connection, `INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)`, [insertId, item.menuId, item.description, item.price]);
+        }
+        await connection.commit();
+        return { id: insertId, franchiseId, storeId, items: pricedItems };
+      } catch (error) {
+        await connection.rollback();
+        throw error;
       }
-      return { ...order, id: orderId };
     } finally {
       connection.end();
     }
@@ -236,7 +305,7 @@ class DB {
       await connection.beginTransaction();
       try {
         await this.query(connection, `DELETE FROM store WHERE franchiseId=?`, [franchiseId]);
-        await this.query(connection, `DELETE FROM userRole WHERE objectId=?`, [franchiseId]);
+        await this.query(connection, `DELETE FROM userRole WHERE objectId=? AND role=?`, [franchiseId, Role.Franchisee]);
         await this.query(connection, `DELETE FROM franchise WHERE id=?`, [franchiseId]);
         await connection.commit();
       } catch {
@@ -394,11 +463,6 @@ class DB {
 
         for (const statement of dbModel.tableCreateStatements) {
           await connection.query(statement);
-        }
-
-        if (!dbExists) {
-          const defaultAdmin = { name: '常用名字', email: 'a@jwt.com', password: 'admin', roles: [{ role: Role.Admin }] };
-          this.addUser(defaultAdmin);
         }
       } finally {
         connection.end();

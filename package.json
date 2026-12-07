@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "cd src && node index.js",
+    "accounts:rotate": "node src/rotateAccountPasswords.js",
     "test:coverage": "jest --coverage",
     "test": "jest",
     "lint": "eslint ."

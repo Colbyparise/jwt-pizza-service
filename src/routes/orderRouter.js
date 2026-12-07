@@ -120,7 +120,7 @@ orderRouter.post(
 
     const orderReq = req.body;
     const order = await DB.addDinerOrder(req.user, orderReq);
-    const items = Array.isArray(order.items) ? order.items : orderReq.items || [];
+    const { items } = order;
     const pizzaCount = items.length;
     const revenue = items.reduce((total, item) => total + Number(item.price || 0), 0);
     const factoryStartedAt = process.hrtime.bigint();

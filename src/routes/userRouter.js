@@ -19,7 +19,7 @@ userRouter.docs = [
     path: '/api/user/:userId',
     requiresAuth: true,
     description: 'Update user',
-    example: `curl -X PUT localhost:3000/api/user/1 -d '{"name":"常用名字", "email":"a@jwt.com", "password":"admin"}' -H 'Content-Type: application/json' -H 'Authorization: Bearer tttttt'`,
+    example: `curl -X PUT localhost:3000/api/user/1 -d '{"name":"Example user", "email":"user@example.com", "password":"YOUR_NEW_PASSWORD"}' -H 'Content-Type: application/json' -H 'Authorization: Bearer tttttt'`,
     response: { user: { id: 1, name: '常用名字', email: 'a@jwt.com', roles: [{ role: 'admin' }] }, token: 'tttttt' },
   },
   //here is where i added the necessary backend logic for the new user listing feature
@@ -56,6 +56,9 @@ userRouter.put(
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
     const { name, email, password } = req.body;
+    if ([name, email, password].some((value) => value !== undefined && typeof value !== 'string') || (password && !password.trim())) {
+      return res.status(400).json({ message: 'invalid profile fields' });
+    }
     const userId = Number(req.params.userId);
     const user = req.user;
     if (user.id !== userId && !user.isRole(Role.Admin)) {

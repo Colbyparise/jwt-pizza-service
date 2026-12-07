@@ -1,5 +1,6 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
+const { randomUUID } = require('node:crypto');
 const config = require('../config.js');
 const { asyncHandler } = require('../endpointHelper.js');
 const { DB, Role } = require('../database/database.js');
@@ -12,14 +13,14 @@ authRouter.docs = [
     method: 'POST',
     path: '/api/auth',
     description: 'Register a new user',
-    example: `curl -X POST localhost:3000/api/auth -d '{"name":"pizza diner", "email":"d@jwt.com", "password":"diner"}' -H 'Content-Type: application/json'`,
+    example: `curl -X POST localhost:3000/api/auth -d '{"name":"Example diner", "email":"diner@example.com", "password":"YOUR_PASSWORD"}' -H 'Content-Type: application/json'`,
     response: { user: { id: 2, name: 'pizza diner', email: 'd@jwt.com', roles: [{ role: 'diner' }] }, token: 'tttttt' },
   },
   {
     method: 'PUT',
     path: '/api/auth',
     description: 'Login existing user',
-    example: `curl -X PUT localhost:3000/api/auth -d '{"email":"a@jwt.com", "password":"admin"}' -H 'Content-Type: application/json'`,
+    example: `curl -X PUT localhost:3000/api/auth -d '{"email":"user@example.com", "password":"YOUR_PASSWORD"}' -H 'Content-Type: application/json'`,
     response: { user: { id: 1, name: '常用名字', email: 'a@jwt.com', roles: [{ role: 'admin' }] }, token: 'tttttt' },
   },
   {
@@ -36,9 +37,9 @@ async function setAuthUser(req, res, next) {
   const token = readAuthToken(req);
   if (token) {
     try {
-      if (await DB.isLoggedIn(token)) {
-        // Check the database to make sure the token is valid.
-        req.user = jwt.verify(token, config.jwtSecret);
+      const claims = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] });
+      req.user = await DB.getSessionUser(claims.id, token);
+      if (req.user) {
         req.user.isRole = (role) => !!req.user.roles.find((r) => r.role === role);
         metrics.userSessionActivity(req.user.id, token);
       }
@@ -62,7 +63,7 @@ authRouter.post(
   '/',
   asyncHandler(async (req, res) => {
     const { name, email, password } = req.body;
-    if (!name || !email || !password) {
+    if (![name, email, password].every((value) => typeof value === 'string' && value.trim())) {
       return res.status(400).json({ message: 'name, email, and password are required' });
     }
     const user = await DB.addUser({ name, email, password, roles: [{ role: Role.Diner }] });
@@ -76,6 +77,10 @@ authRouter.put(
   '/',
   asyncHandler(async (req, res) => {
     const { email, password } = req.body;
+    if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password.trim()) {
+      metrics.authAttempt(false);
+      return res.status(400).json({ message: 'email and password are required' });
+    }
     try {
       const user = await DB.getUser(email, password);
       const auth = await setAuth(user);
@@ -99,7 +104,7 @@ authRouter.delete(
 );
 
 async function setAuth(user) {
-  const token = jwt.sign(user, config.jwtSecret);
+  const token = jwt.sign(user, config.jwtSecret, { jwtid: randomUUID() });
   await DB.loginUser(user.id, token);
   metrics.userSessionActivity(user.id, token);
   return token;
@@ -114,11 +119,7 @@ async function clearAuth(req) {
 }
 
 function readAuthToken(req) {
-  const authHeader = req.headers.authorization;
-  if (authHeader) {
-    return authHeader.split(' ')[1];
-  }
-  return null;
+  return /^Bearer ([^\s]+)$/i.exec(req.headers.authorization || '')?.[1] ?? null;
 }
 
 module.exports = { authRouter, setAuthUser, setAuth };

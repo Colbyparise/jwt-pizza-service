@@ -4,11 +4,12 @@ const orderRouter = require('./routes/orderRouter.js');
 const franchiseRouter = require('./routes/franchiseRouter.js');
 const userRouter = require('./routes/userRouter.js');
 const version = require('./version.json');
-const config = require('./config.js');
+const { StatusCodeError } = require('./endpointHelper.js');
 const metrics = require('./metrics.js');
 const logger = require('./logger.js');
 
 const app = express();
+app.disable('x-powered-by');
 app.use(logger.httpLogger);
 app.use(express.json());
 app.use(setAuthUser);
@@ -32,7 +33,6 @@ apiRouter.use('/docs', (req, res) => {
   res.json({
     version: version.version,
     endpoints: [...authRouter.docs, ...userRouter.docs, ...orderRouter.docs, ...franchiseRouter.docs],
-    config: { factory: config.factory.url, db: config.db.connection.host },
   });
 });
 
@@ -52,8 +52,10 @@ app.use('*', (req, res) => {
 // Default error handler for all exceptions and errors.
 app.use((err, req, res, next) => {
   logger.exception(err);
-  res.status(err.statusCode ?? 500).json({ message: err.message, stack: err.stack });
-  next();
+  if (res.headersSent) return next(err);
+  const status = err.statusCode ?? 500;
+  const message = status >= 500 ? 'internal server error' : err instanceof StatusCodeError ? err.message : 'invalid request';
+  res.status(status).json({ message });
 });
 
 module.exports = app;
