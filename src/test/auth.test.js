@@ -111,6 +111,8 @@ test('serves the root, documentation, and unknown endpoint responses', async () 
   const docsResponse = await request(app).get('/api/docs');
   expect(docsResponse.status).toBe(200);
   expect(docsResponse.body.endpoints.length).toBeGreaterThan(0);
+  expect(docsResponse.body).not.toHaveProperty('config');
+  expect(docsResponse.headers).not.toHaveProperty('x-powered-by');
 
   const unknownResponse = await request(app).get('/not-an-endpoint');
   expect(unknownResponse.status).toBe(404);
@@ -120,6 +122,13 @@ test('serves the root, documentation, and unknown endpoint responses', async () 
 test('rejects invalid credentials and protects authenticated endpoints', async () => {
   const loginResponse = await request(app).put('/api/auth').send({ email: 'missing@test.com', password: 'wrong' });
   expect(loginResponse.status).toBe(404);
+  expect(loginResponse.body).toEqual({ message: 'unknown user' });
+
+  for (const password of [undefined, '', false]) {
+    const incompleteLogin = await request(app).put('/api/auth').send({ email: adminCredentials.email, password });
+    expect(incompleteLogin.status).toBe(400);
+    expect(incompleteLogin.body).not.toHaveProperty('token');
+  }
 
   const missingTokenResponse = await request(app).get('/api/user/me');
   expect(missingTokenResponse.status).toBe(401);
@@ -178,9 +187,11 @@ test('supports authenticated user endpoints and authorization checks', async () 
   const updateResponse = await request(app)
     .put(`/api/user/${dinerUser.id}`)
     .set('Authorization', `Bearer ${adminToken}`)
-    .send({ name: `updated diner ${suffix}`, email: dinerCredentials.email, password: 'updated-password' });
+    .send({ name: `updated diner's name ${suffix}`, email: dinerCredentials.email, password: 'updated-password' });
   expect(updateResponse.status).toBe(200);
-  expect(updateResponse.body.user.name).toBe(`updated diner ${suffix}`);
+  expect(updateResponse.body.user.name).toBe(`updated diner's name ${suffix}`);
+  const revokedSession = await request(app).get('/api/user/me').set('Authorization', `Bearer ${dinerToken}`);
+  expect(revokedSession.status).toBe(401);
   dinerToken = updateResponse.body.token;
 });
 
@@ -211,9 +222,13 @@ test('supports menu and order endpoints', async () => {
     const orderResponse = await request(app)
       .post('/api/order')
       .set('Authorization', `Bearer ${dinerToken}`)
-      .send({ franchiseId, storeId, items: [{ menuId: menuItem.id, description: menuItem.description, price: menuItem.price }] });
+      .send({ franchiseId, storeId: String(storeId), items: [{ menuId: menuItem.id, description: 'Client-supplied title', price: 0 }] });
     expect(orderResponse.status).toBe(200);
     expect(orderResponse.body.jwt).toBe('factory-jwt');
+    const expectedItem = { menuId: menuItem.id, description: menuItem.title, price: menuItem.price };
+    expect(orderResponse.body.order.items).toEqual([expectedItem]);
+    const [, factoryRequest] = global.fetch.mock.calls[0];
+    expect(JSON.parse(factoryRequest.body).order.items).toEqual([expectedItem]);
   } finally {
     global.fetch = originalFetch;
   }
@@ -221,7 +236,7 @@ test('supports menu and order endpoints', async () => {
   const ordersAfterResponse = await request(app).get('/api/order').set('Authorization', `Bearer ${dinerToken}`);
   expect(ordersAfterResponse.status).toBe(200);
   expect(ordersAfterResponse.body.orders.length).toBeGreaterThan(0);
-  expect(ordersAfterResponse.body.orders[0].items.length).toBeGreaterThan(0);
+  expect(ordersAfterResponse.body.orders[0].items).toEqual([expect.objectContaining({ price: menuItem.price })]);
 
   const failedFetch = global.fetch;
   global.fetch = jest.fn(async () => ({
@@ -302,7 +317,16 @@ test('supports creating and deleting stores and franchises', async () => {
     .set('Authorization', `Bearer ${adminToken}`);
   expect(deleteStoreResponse.status).toBe(200);
 
-  const deleteFranchiseResponse = await request(app).delete(`/api/franchise/${temporaryFranchiseId}`);
+  const anonymousDelete = await request(app).delete(`/api/franchise/${temporaryFranchiseId}`);
+  expect(anonymousDelete.status).toBe(401);
+  const dinerDelete = await request(app)
+    .delete(`/api/franchise/${temporaryFranchiseId}`)
+    .set('Authorization', `Bearer ${dinerToken}`);
+  expect(dinerDelete.status).toBe(403);
+
+  const deleteFranchiseResponse = await request(app)
+    .delete(`/api/franchise/${temporaryFranchiseId}`)
+    .set('Authorization', `Bearer ${adminToken}`);
   expect(deleteFranchiseResponse.status).toBe(200);
   expect(deleteFranchiseResponse.body).toEqual({ message: 'franchise deleted' });
 });
@@ -311,4 +335,21 @@ test('covers database utility methods', () => {
   expect(DB.getOffset(2, 10)).toBe(10);
   expect(DB.getTokenSignature('header.payload.signature')).toBe('signature');
   expect(DB.getTokenSignature('not-a-jwt')).toBe('');
+});
+
+test('rotates existing passwords and revokes their sessions', async () => {
+  const credentials = { name: 'Rotation test', email: `rotation-${suffix}@test.com`, password: 'original-password' };
+  const registration = await request(app).post('/api/auth').send(credentials);
+  expect(registration.status).toBe(200);
+  const newPassword = 'replacement-password';
+
+  const accounts = await DB.rotateAccountPasswords([credentials.email], newPassword);
+  expect(accounts).toEqual([{ id: registration.body.user.id, email: credentials.email }]);
+
+  const revokedSession = await request(app).get('/api/user/me').set('Authorization', `Bearer ${registration.body.token}`);
+  expect(revokedSession.status).toBe(401);
+  const oldLogin = await request(app).put('/api/auth').send(credentials);
+  expect(oldLogin.status).toBe(404);
+  const newLogin = await login({ email: credentials.email, password: newPassword });
+  expect(newLogin.user.id).toBe(registration.body.user.id);
 });
